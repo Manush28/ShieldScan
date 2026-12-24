@@ -1,0 +1,52 @@
+# Python virtual environments
+venv/
+.venv/
+env/
+
+# Python cache
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Node.js
+node_modules/
+.npm/
+
+# Build outputs
+dist/
+build/
+.vite/
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+
+# IDE configuration
+.vscode/
+.idea/
+
+# Operating system files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Logs
+*.log
+
+# Testing
+coverage/
+.coverage
+htmlcov/
+playwright-report/
+test-results/
+
+# Research and private datasets
+data/raw/
+data/private/
+research/private/
+
+# Jupyter Notebook cache
+.ipynb_checkpoints/
