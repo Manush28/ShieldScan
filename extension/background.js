@@ -30,37 +30,38 @@ async function setBadge(tabId, verdict) {
 }
 
 // A different document is definitive. Only missing identity warrants retries.
-async function current(scan) {
+async function current(scan, changedRecord = null) {
   const { tabId, documentId } = scan;
   for (const delay of [0, 25, 75]) {
     if (delay) await new Promise(resolve => setTimeout(resolve, delay));
     if (active.get(tabId) !== scan) return false;
     const frame = await chrome.webNavigation.getFrame({ tabId, frameId: 0 }).catch(() => null);
     if (active.get(tabId) !== scan) return false;
-    if (frame?.documentId) return frame.documentId === documentId;
+    if (frame?.documentId) return frame.documentId === documentId && frame;
   }
 
-  // Only downgrade our own record. The neutral pending badge also works
-  // when Chrome cannot confirm the document for a tab-wide badge update.
+  // Only downgrade our own record. A form notification from the active
+  // top document can also retire its old badge if both lookups fail.
   const frames = await chrome.webNavigation.getAllFrames({ tabId }).catch(() => null);
   const top = frames?.find(frame => frame.frameId === 0);
   if (top?.documentId && top.documentId !== documentId) return false;
   const name = key(tabId);
   const saved = (await store.get(name))[name];
-  if (active.get(tabId) !== scan || saved?.requestId !== scan.requestId ||
-      saved.documentId !== documentId || saved.revision !== scan.revision) return false;
+  const owner = changedRecord || scan;
+  if (active.get(tabId) !== scan || saved?.requestId !== owner.requestId ||
+      saved.documentId !== documentId || saved.revision !== owner.revision) return false;
   await store.set({ [name]: { ...saved, verdict: 'UNKNOWN' } });
-  if (active.get(tabId) === scan && top?.documentId === documentId) {
+  if (active.get(tabId) === scan && (changedRecord || top?.documentId === documentId)) {
     await setBadge(tabId, 'UNKNOWN');
   }
   return null;
 }
 
-async function publish(scan, verdict) {
+async function publish(scan, verdict, changedRecord = null) {
   const { tabId, documentId, revision, requestId } = scan;
-  if (!await current(scan)) return false;
+  if (!await current(scan, changedRecord)) return false;
   await store.set({ [key(tabId)]: { tabId, documentId, revision, requestId, verdict, monitor: Boolean(scan.monitor), evidence: scan.evidence || null } });
-  if (!await current(scan)) return false;
+  if (!await current(scan, changedRecord ? scan : null)) return false;
   await setBadge(tabId, verdict);
   return true;
 }
@@ -127,14 +128,18 @@ function assess({ tabId, frameId, documentId, url, documentLifecycle }, mode, mo
   if (!documentId || !/^https?:\/\//.test(url)) return;
   const scan = {
     tabId, documentId, requestId: crypto.randomUUID(),
-    monitor: reuse ? previous.monitor : monitor,
+    monitor: reuse && previous.monitor,
+    initializing: mode === 'rescan' && monitor,
     revision: sameDocument ? previous.revision + 1 : 1,
     controller: (reuse && previous.controller) || new AbortController(),
     originResult: reuse ? previous.originResult : undefined
   };
   active.set(tabId, scan);
   return enqueue(tabId, async () => {
-    if (!await publish(scan, 'PENDING')) return;
+    if (!await publish(scan, 'PENDING', mode === 'form' ? previous : null)) {
+      scan.initializing = false;
+      return;
+    }
     const { origin, protocol, hostname } = new URL(url);
     // Chrome checks activeTab for this exact document before any detector call.
     if (mode === 'rescan') {
@@ -143,12 +148,28 @@ function assess({ tabId, frameId, documentId, url, documentLifecycle }, mode, mo
           target: {tabId, documentIds:[documentId]}, files:['forms.js']
         });
       } catch {
-        scan.monitor = false;
+        scan.initializing = false;
         scan.evidence = 'access';
         return publish(scan, 'UNKNOWN');
       }
     }
-    if (!await current(scan)) return;
+    if (!await current(scan)) {
+      scan.initializing = false;
+      return;
+    }
+    const requested = reuse ? previous.monitor : monitor;
+    // forms.js replies only after installing the observer when requested.
+    const summary = await chrome.tabs.sendMessage(tabId,
+      { type: 'read-forms', monitor: requested }, { documentId }).catch(() => null);
+    scan.initializing = false;
+    if (active.get(tabId) !== scan) return;
+    if (!['empty', 'form', 'incomplete'].includes(summary?.state)) {
+      scan.monitor = false;
+      scan.evidence = 'access';
+      return publish(scan, 'UNKNOWN');
+    }
+    scan.monitor = requested;
+    if (!reuse && requested && !await publish(scan, 'PENDING')) return;
     if (!scan.originResult && reuse) {
       // After a restart a saved warning can still be displayed, but never
       // infer an origin-only allow from a previously combined decision.
@@ -167,9 +188,7 @@ function assess({ tabId, frameId, documentId, url, documentLifecycle }, mode, mo
       scan.originResult = Promise.race([detect(origin, signal), expired])
         .catch(() => 'UNKNOWN').finally(() => clearTimeout(timer));
     }
-    const result = chrome.tabs.sendMessage(tabId, { type: 'read-forms', monitor: scan.monitor }, { documentId })
-        .catch(() => ({ state: 'incomplete' }))
-        .then(summary => contextualVerdict(scan, hostname, protocol, summary));
+    const result = contextualVerdict(scan, hostname, protocol, summary);
     result.catch(() => 'UNKNOWN')
       .then(verdict => enqueue(tabId, () => publish(scan, verdict)));
   });
@@ -204,9 +223,16 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   resume.then(async () => {
     const before = active.get(tabId);
     if (!before?.monitor || before.documentId !== documentId) return;
-    const frame = await chrome.webNavigation.getFrame({tabId, frameId:0});
-    if (frame?.documentId !== documentId || active.get(tabId) !== before) return;
-    return assess({...frame, frameId:0, tabId, documentLifecycle:sender.documentLifecycle}, 'form');
+    // Supersede any pending verdict before retrying. Keep the record identity
+    // until we can start a new revision or mark this one incomplete.
+    const pending = { ...before };
+    active.set(tabId, pending);
+    return enqueue(tabId, async () => {
+      const frame = await current(pending, before);
+      if (!frame || active.get(tabId) !== pending) return;
+      // assess queues its own work on this tab.
+      assess({ ...frame, frameId: 0, tabId, documentLifecycle: sender.documentLifecycle }, 'form');
+    });
   }).catch(() => {});
 });
 
@@ -221,6 +247,8 @@ async function routeChanged(event) {
   await resume;
   const scan = active.get(event.tabId);
   if (scan?.documentId !== event.documentId) return;
+  // The first snapshot covers same-document changes during injection.
+  if (scan.initializing) return;
   if (scan.monitor) return assess(event, 'route');
   return invalidate(event.tabId);
 }

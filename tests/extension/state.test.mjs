@@ -378,3 +378,100 @@ test('stopping monitoring clears state without another origin check',async()=>{
   assert.deepEqual(records,{});
   assert.equal(requests.length,1);
 });
+
+for (const persistent of [false, true]) {
+  test('form change clears stale green after ' + (persistent ? 'persistent' : 'temporary') + ' lookup failure', async () => {
+    const { open, nav, chrome, records, badges, requests } = browser({}, {}, fastRetry);
+    (await open(1, 'a')).finish('SAFE');
+    await tick();
+    assert.equal(badges[1].text, '✓');
+    const lookup = nav.getFrame;
+    let calls = 0;
+    nav.getFrame = async args => {
+      if (++calls === 1 || persistent) throw Error('lookup failed');
+      return lookup(args);
+    };
+    chrome.tabs.sendMessage = async () => form;
+    await notify(chrome);
+    assert.equal(records['scan:1'].verdict, 'UNKNOWN');
+    assert.equal(badges[1].text, '?');
+    assert.equal(requests.length, 1);
+    if (persistent) assert.equal(calls, 3);
+    else assert.equal(records['scan:1'].revision, 2);
+  });
+}
+
+test('route during failed injection cannot inherit requested monitoring', async () => {
+  const { open, chrome, nav, records, requests } = browser();
+  const injection = Promise.withResolvers();
+  chrome.scripting.executeScript = () => injection.promise;
+  const pending = open(1, 'a');
+  await tick();
+  const initial = records['scan:1'].monitor;
+  const route = open(1, 'a', nav.onHistoryStateUpdated);
+  await tick();
+  injection.reject(Error('denied'));
+  await Promise.all([pending, route]);
+  await tick();
+  assert.equal(records['scan:1'].monitor, false);
+  assert.equal(records['scan:1'].verdict, 'UNKNOWN');
+  assert.equal(initial, false);
+  assert.equal(requests.length, 0);
+});
+
+test('observer startup failure never confirms monitoring', async () => {
+  const { open, chrome, records, requests } = browser();
+  chrome.tabs.sendMessage = async () => { throw Error('no listener'); };
+  await open(1, 'a');
+  requests[0]?.finish('SAFE');
+  await tick();
+  assert.equal(records['scan:1'].monitor, false);
+  assert.equal(records['scan:1'].verdict, 'UNKNOWN');
+});
+
+test('navigation during form recovery protects the replacement document', async () => {
+  const { open, nav, chrome, records, badges, requests } = browser();
+  (await open(1, 'a')).finish('SAFE');
+  await tick();
+  const lookup = nav.getFrame;
+  nav.getFrame = async () => null;
+  await notify(chrome);
+  nav.onBeforeNavigate.fire({ tabId: 1, frameId: 0 });
+  nav.getFrame = lookup;
+  (await open(1, 'b')).finish('MALICIOUS');
+  await tick();
+  assert.equal(records['scan:1'].documentId, 'b');
+  assert.equal(records['scan:1'].verdict, 'HIGH_RISK');
+  assert.equal(badges[1].text, '!');
+  assert.equal(requests.length, 2);
+});
+
+test('monitoring waits for observer acknowledgement across a route change', async () => {
+  const { open, chrome, records, nav } = browser();
+  const observer = Promise.withResolvers();
+  chrome.tabs.sendMessage = () => observer.promise;
+  const pending = open(1, 'a');
+  await tick();
+  await open(1, 'a', nav.onHistoryStateUpdated);
+  assert.equal(records['scan:1'].monitor, false);
+  observer.resolve({ state: 'empty' });
+  (await pending).finish('SAFE');
+  await tick();
+  assert.equal(records['scan:1'].monitor, true);
+  assert.equal(records['scan:1'].verdict, 'LOW_RISK');
+});
+
+for (const failAt of [2, 3]) {
+  test('lookup outage at form publication step ' + (failAt - 1) + ' retires stale green', async () => {
+    const { open, nav, chrome, records, badges, requests } = browser({}, {}, fastRetry);
+    (await open(1, 'a')).finish('SAFE');
+    await tick();
+    const lookup = nav.getFrame;
+    let calls = 0;
+    nav.getFrame = async args => ++calls >= failAt ? null : lookup(args);
+    await notify(chrome);
+    assert.equal(records['scan:1'].verdict, 'UNKNOWN');
+    assert.equal(badges[1].text, '?');
+    assert.equal(requests.length, 1);
+  });
+}
