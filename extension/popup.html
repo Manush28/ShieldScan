@@ -1,29 +1,14 @@
-<!DOCTYPE html>
-<html>
+<!doctype html>
+<html lang="en">
 <head>
-    <link rel="stylesheet" href="styles.css">
+  <meta charset="utf-8">
+  <title>ShieldScan</title>
+  <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-
-<h1>ShieldScan</h1>
-
-<div id="status"></div>
-
-<p id="url"></p>
-
-<div class="bar">
-    <div id="riskBar"></div>
-</div>
-
-<div id="score"></div>
-
-<h3>Reasons</h3>
-<div id="reasons"></div>
-
-<h3>Explanation</h3>
-<div id="explanation"></div>
-
-<script src="popup.js"></script>
-
+  <h1>ShieldScan</h1>
+  <p id="status" role="status">Checking this page…</p>
+  <p>Only the page origin is checked. Forms and URL paths are outside this scan.</p>
+  <script src="popup.js"></script>
 </body>
 </html>
