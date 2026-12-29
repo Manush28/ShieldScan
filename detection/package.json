@@ -1,0 +1,20 @@
+{
+  "name": "@shieldscan/detection",
+  "version": "0.1.0",
+  "description": "Privacy-preserving and explainable phishing detection engine for ShieldScan",
+  "scripts": {
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit",
+    "check": "npm run typecheck && npm test"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "private": true,
+  "devDependencies": {
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
+  }
+}
