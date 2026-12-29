@@ -1,71 +1,29 @@
-function updateUI(res) {
-
-    if (!res) return;
-
-    const status = document.getElementById("status");
-    const url = document.getElementById("url");
-    const score = document.getElementById("score");
-    const reasons = document.getElementById("reasons");
-    const explanation = document.getElementById("explanation");
-    const bar = document.getElementById("riskBar");
-
-    // URL
-    url.innerText = res.url;
-
-    // Risk level
-    let riskLevel = "";
-
-    if (res.score < 0.3) {
-        riskLevel = "LOW RISK";
-        status.style.color = "green";
-        bar.style.background = "green";
+const statusText = document.getElementById('status');
+const messages = {
+  PENDING: 'Checking this page…',
+  UNKNOWN: 'Scan incomplete.',
+  LOW_RISK: 'No strong warning signs found.',
+  REVIEW: 'Review this site before signing in.',
+  HIGH_RISK: 'High risk. Leave this site before signing in.'
+};
+let version = 0;
+async function refresh() {
+  const read = ++version;
+  statusText.textContent = messages.PENDING;
+  let message = messages.UNKNOWN;
+  try {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    const name = 'scan:' + tab.id;
+    const record = (await chrome.storage.session.get(name))[name];
+    const frame = await chrome.webNavigation.getFrame({ tabId: tab.id, frameId: 0 });
+    if (record?.tabId === tab.id && frame?.documentId === record.documentId) {
+      message = messages[record.verdict] || messages.UNKNOWN;
     }
-    else if (res.score < 0.65) {
-        riskLevel = "MEDIUM RISK";
-        status.style.color = "orange";
-        bar.style.background = "orange";
-    }
-    else {
-        riskLevel = "HIGH RISK";
-        status.style.color = "red";
-        bar.style.background = "red";
-    }
-
-    // Status
-    status.innerText =
-        `${res.label} (${riskLevel})`;
-
-    // Score
-    score.innerText =
-        `Risk Score: ${Math.round(res.score * 100)}%
-Confidence: ${res.confidence}`;
-
-    // Risk bar
-    bar.style.width = `${res.score * 100}%`;
-
-    // Reasons
-    reasons.innerHTML = "";
-
-    res.reasons.forEach(reason => {
-        const div = document.createElement("div");
-        div.innerText = "• " + reason;
-        reasons.appendChild(div);
-    });
-
-    // Explanation
-    explanation.innerText = res.explanation;
+  } catch {
+    // A closing tab or unavailable frame has no usable decision.
+  }
+  if (read === version) statusText.textContent = message;
 }
-
-
-// Initial load
-chrome.storage.local.get("result", (data) => {
-    updateUI(data.result);
-});
-
-
-// Live updates
-chrome.storage.onChanged.addListener((changes) => {
-    if (changes.result) {
-        updateUI(changes.result.newValue);
-    }
-});
+chrome.storage.session.onChanged.addListener(refresh);
+chrome.tabs.onActivated.addListener(refresh);
+refresh();
