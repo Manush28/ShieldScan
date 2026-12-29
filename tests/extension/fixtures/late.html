@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; form-action 'none'">
+  <title>ShieldScan delayed sign-in test</title>
+</head>
+<body>
+  <button type="button" id="show">Show sign-in</button>
+  <section id="area"></section>
+  <script>
+    document.querySelector('#show').addEventListener('click', () => {
+      const form = document.createElement('form');
+      const field = document.createElement('input');
+      field.type = 'password';
+      field.disabled = true;
+      field.placeholder = 'Disabled test field';
+      field.setAttribute('aria-label', 'Disabled test password');
+      form.append(field);
+      document.querySelector('#area').replaceChildren(form);
+    }, { once: true });
+  </script>
+</body>
+</html>
