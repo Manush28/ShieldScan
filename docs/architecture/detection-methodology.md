@@ -670,13 +670,29 @@ the response format.
 | HOST_CHECK | Required hostname analysis was unavailable. |
 | FORM_CHECK | Required form analysis was unavailable. |
 
-UNKNOWN requires at least one missing evidence code when
-a valid detector assessment cannot complete a required check.
+Every UNKNOWN/INFORM response must contain a non-empty
+array of unique, supported missing evidence codes.
 
-All other verdicts require an empty missing array.
+The following validation requirements apply:
 
-Invalid messages and adapter failures must produce an
-incomplete browser state without authorizing interruption.
+- The missing array must contain at least one supported code
+  for every UNKNOWN/INFORM response.
+- Duplicate missing evidence codes are prohibited.
+- Unsupported missing evidence codes are prohibited.
+- All other verdicts require an empty missing array.
+- Missing evidence codes must accurately represent the
+  checks that could not be completed.
+- Fabricated missing evidence codes are prohibited.
+
+An UNKNOWN response with an empty missing array is invalid.
+
+An UNKNOWN response containing repeated missing evidence
+codes is invalid.
+
+Invalid responses must produce an incomplete browser state
+without authorizing interruption.
+
+---
 
 ### 17.8 Authentication Form Handling
 
@@ -748,11 +764,33 @@ warnings, redirects or interruptions.
 If machine learning is unavailable, an independently
 validated rules-only configuration may be used.
 
-Otherwise, the affected assessment must be treated as
-incomplete.
+If no validated fallback configuration is available and
+a required hostname or form check is unavailable, the
+detector may return UNKNOWN/INFORM with the corresponding
+supported missing evidence codes.
+
+If machine learning is unavailable, no validated fallback
+configuration exists, and both hostname and form checks
+have completed successfully, browser-v0 must treat the
+assessment as an adapter failure.
+
+In this situation:
+
+- No fabricated missing evidence code may be generated.
+- No UNKNOWN response with an empty missing array may
+  be emitted.
+- The browser must display an incomplete assessment.
+- The browser must not interrupt navigation.
+- The browser must not restore a previous verdict.
+- The assessment must not be classified as LOW_RISK.
+
+An ML-specific missing evidence code requires a coordinated
+and versioned browser interface update before use.
 
 The model communication specification will be maintained
 separately.
+
+---
 
 ### 17.11 Privacy Requirements
 
@@ -793,6 +831,18 @@ integration approval.
 - Machine learning unavailability.
 - Multiple-form observations.
 - Concurrent browser tab assessments.
+- UNKNOWN response with an empty missing array.
+- UNKNOWN response with duplicate missing evidence codes.
+- UNKNOWN response with unsupported missing evidence codes.
+- UNKNOWN response with valid unique missing evidence codes.
+- Non-UNKNOWN response containing missing evidence codes.
+- ML unavailable with a validated rules-only fallback.
+- ML unavailable without a validated fallback and with
+  successful hostname and form checks.
+- Adapter failure resulting in an incomplete browser state.
+- Prevention of browser interruption during adapter failure.
+- Prevention of fabricated missing evidence codes.
+- Prevention of previous verdict restoration after failure.
 
 Browser lifecycle tests remain the responsibility of Vineet.
 
