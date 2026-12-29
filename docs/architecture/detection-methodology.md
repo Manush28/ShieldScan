@@ -524,32 +524,285 @@ The interface must avoid misleading confidence percentages.
 
 ---
 
-## 17. Proposed Detection Response
+## 17. Browser and Detection Engine Interface
 
-The following response is a proposed illustrative example.
+### 17.1 Interface Identification
 
+- Schema: browser-v0
+- Communication: Local browser adapter
+- Browser adapter owner: Vineet
+- Detection engine owner: Manush
+- Machine learning owner: Namra
+- Status: Proposed for integration review
+
+The detection engine maintains a detailed internal assessment
+and exposes a restricted response to the browser extension.
+
+The browser extension must not independently recalculate
+risk scores or classification thresholds.
+
+### 17.2 Browser Observation Request
+
+```json
+{
+  "schema": "browser-v0",
+  "requestId": "demo-001",
+  "host": "portal.example",
+  "scheme": "https",
+  "formVisible": true,
+  "passwordFieldPresent": true,
+  "actionRelation": "same-origin"
+}
+```
+
+All seven fields are required.
+
+Supported schemes:
+
+- http
+- https
+
+Supported action relationships:
+
+- same-origin
+- cross-origin
+- absent
+- unsupported
+
+The hostname must exclude credentials, ports, paths,
+query parameters and fragments.
+
+The hostname is processed transiently in memory.
+
+The detector validates all request fields before processing.
+
+Additional fields and invalid field types are rejected.
+
+Browser-provided observations are treated as untrusted input.
+
+### 17.3 Internal Detection Assessment
+
+The internal assessment may contain:
+
+- Normalized hostname.
+- Registrable domain.
+- Individual evidence records.
+- Grouped evidence records.
+- Category scores.
+- Machine learning prediction.
+- Evidence availability.
+- Final risk score.
+- Classification.
+- Detection configuration.
+- Ruleset version.
+- Decision explanation.
+
+Sensitive identifiers must not be persisted.
+
+Internal diagnostic information must not automatically
+be exposed to the browser interface.
+
+### 17.4 Browser Decision Response
+
+```json
 {
   "schema": "browser-v0",
   "requestId": "demo-001",
   "verdict": "REVIEW",
   "action": "WARN",
-  "score": 0.48,
   "reasons": [
-    "BRAND_SIMILARITY",
     "CHECK_DESTINATION"
   ],
-  "missing": [],
-  "configuration": "rules-only",
-  "rulesetVersion": "0.1"
+  "missing": []
 }
+```
 
-The example score is synthetic.
+This example demonstrates the response format only.
 
-The final interface must be reviewed with Vineet and Namra
-before integration.
+The response contains exactly six fields.
 
-The browser extension must validate the response and confirm
-the current document identity before performing an action.
+The schema and request identifier must match the original
+request.
+
+Additional diagnostic fields must remain internal.
+
+### 17.5 Supported Decision Pairs
+
+| Verdict | Action |
+|---|---|
+| LOW_RISK | ALLOW |
+| REVIEW | WARN |
+| HIGH_RISK | INTERRUPT |
+| UNKNOWN | INFORM |
+
+PENDING is maintained exclusively by the browser extension.
+
+The detection engine must not return PENDING as a final
+classification.
+
+Only approved verdict and action combinations are valid.
+
+### 17.6 Initial Reason Codes
+
+| Code | Meaning |
+|---|---|
+| CHECK_DESTINATION | The authentication destination requires review. |
+| DOMAIN_MISMATCH | The observed domain differs from an established expected domain. |
+
+Reason codes must be unique within each response.
+
+REVIEW and HIGH_RISK require at least one supported reason.
+
+LOW_RISK must contain no warning reasons.
+
+The initial vocabulary is intentionally limited.
+
+Additional reason codes require coordinated interface
+updates and browser support before use.
+
+The engine must never invent an unrelated reason to satisfy
+the response format.
+
+### 17.7 Missing Evidence Codes
+
+| Code | Meaning |
+|---|---|
+| HOST_CHECK | Required hostname analysis was unavailable. |
+| FORM_CHECK | Required form analysis was unavailable. |
+
+UNKNOWN requires at least one missing evidence code when
+a valid detector assessment cannot complete a required check.
+
+All other verdicts require an empty missing array.
+
+Invalid messages and adapter failures must produce an
+incomplete browser state without authorizing interruption.
+
+### 17.8 Authentication Form Handling
+
+The initial interface supports zero or one associated form
+within a permitted top-level document.
+
+A page with no form and no password input is represented by:
+
+- formVisible: false
+- passwordFieldPresent: false
+- actionRelation: absent
+
+Multiple forms and unassociated password inputs require an
+incomplete assessment until a suitable representation is
+approved.
+
+Evidence belonging to different forms must never be combined.
+
+The presence of a hidden or disabled password input does not
+independently establish malicious behaviour.
+
+Denied access must not be interpreted as an observed absence
+of authentication fields.
+
+### 17.9 Request Lifecycle and Timeout
+
+The proposed initial adapter timeout is 2000 milliseconds.
+
+This value is an experimental engineering parameter and must
+be evaluated using measured execution latency.
+
+The browser extension is responsible for:
+
+- Generating unique request identifiers.
+- Associating requests with browser documents.
+- Tracking observation revisions.
+- Managing pending requests.
+- Rejecting expired responses.
+- Rejecting duplicate responses.
+- Preventing stale browser actions.
+
+The detection engine is responsible for:
+
+- Validating observations.
+- Preserving request identifiers.
+- Performing risk assessment.
+- Returning valid decision structures.
+- Reporting unavailable evidence.
+
+Timeouts must never automatically authorize website blocking.
+
+### 17.10 Machine Learning Integration
+
+Machine learning predictions are optional during initial
+development.
+
+The browser interface remains independent of the model
+input representation.
+
+The detection engine will provide approved numerical
+features to the local machine learning module.
+
+The machine learning module returns a prediction or an
+explicit unavailable status.
+
+The machine learning module must not independently authorize
+warnings, redirects or interruptions.
+
+If machine learning is unavailable, an independently
+validated rules-only configuration may be used.
+
+Otherwise, the affected assessment must be treated as
+incomplete.
+
+The model communication specification will be maintained
+separately.
+
+### 17.11 Privacy Requirements
+
+The interface must exclude:
+
+- Passwords.
+- OTP values.
+- Session cookies.
+- Authentication tokens.
+- Personal form values.
+- Browser history.
+- Full browsing URLs.
+- Raw webpage contents.
+- Keystrokes.
+
+No external communication is required for the proposed
+core detection pipeline.
+
+### 17.12 Interface Validation Tests
+
+The following test cases must be implemented before
+integration approval.
+
+- Valid browser request.
+- Missing request fields.
+- Unsupported schema.
+- Incorrect field types.
+- Unexpected additional fields.
+- Invalid hostname.
+- Unsupported scheme.
+- Invalid action relationship.
+- All four supported decision pairs.
+- Unknown decision codes.
+- Duplicate reason codes.
+- Missing required evidence.
+- Mismatched request identifiers.
+- Expired responses.
+- Machine learning unavailability.
+- Multiple-form observations.
+- Concurrent browser tab assessments.
+
+Browser lifecycle tests remain the responsibility of Vineet.
+
+Detection validation tests remain the responsibility of
+Manush.
+
+Machine learning compatibility tests are shared between
+Manush and Namra.
+
+---
 
 ---
 
