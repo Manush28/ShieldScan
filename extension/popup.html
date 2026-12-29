@@ -4,11 +4,28 @@
   <meta charset="utf-8">
   <title>ShieldScan</title>
   <link rel="stylesheet" href="styles.css">
+  <script defer src="view.js"></script>
+  <script defer src="scan.js"></script>
+  <script defer src="popup.js"></script>
 </head>
 <body>
-  <h1>ShieldScan</h1>
-  <p id="status" role="status">Checking this page…</p>
-  <p>Only the page origin is checked. Forms and URL paths are outside this scan.</p>
-  <script src="popup.js"></script>
+  <main class="window">
+    <header class="brand">ShieldScan</header>
+    <section class="content">
+      <div role="status">
+        <div class="state"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path/></svg><span></span></div>
+        <h1 class="headline">Checking this page</h1>
+        <div class="addr" dir="ltr"></div>
+        <div class="description"></div>
+      </div>
+      <div id="info" class="info glass" hidden></div>
+      <label class="monitor" hidden><input type="checkbox"> Monitor this page</label>
+      <div class="actions">
+        <button class="action" hidden></button>
+        <button class="more" aria-controls="info" aria-expanded="false" hidden></button>
+      </div>
+      <div class="error" role="alert"></div>
+    </section>
+  </main>
 </body>
 </html>

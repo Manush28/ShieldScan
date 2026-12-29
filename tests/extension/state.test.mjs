@@ -1,3 +1,4 @@
+import { createMockDetector, deferredScan } from './mock-detector.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -18,11 +19,13 @@ function browser(records = {}, documents = {}, schedule = setTimeout) {
   const nav = {
     onBeforeNavigate: event(), onCommitted: event(), onHistoryStateUpdated: event(),
     onReferenceFragmentUpdated: event(),
-    async getFrame({ tabId }) { return { documentId: documents[tabId] }; }
+    async getFrame({ tabId }) { return { documentId: documents[tabId], documentLifecycle: 'active',
+      url: 'https://portal.example/path?q=TEST_ONLY_42#marker' }; }
   };
   const chrome = {
-    permissions: { contains: async () => true }, storage: { session }, webNavigation: nav,
-    tabs: { onRemoved: event(), onReplaced: event(), onActivated: event(), query: async () => [{ id: 1 }] },
+    runtime: { id: 'test', getURL: file=>'chrome-extension://test/'+file, onMessage: event() },
+    scripting: { executeScript: async () => [] }, storage: { session }, webNavigation: nav,
+    tabs: { sendMessage: async () => ({ state: 'empty' }), onRemoved: event(), onReplaced: event(), onActivated: event(), query: async () => [{ id: 1 }] },
     action: {
       async setBadgeText({ tabId, text }) { (badges[tabId] ??= {}).text = text; },
       async setBadgeBackgroundColor({ tabId, color }) { badges[tabId].color = color; }
@@ -42,13 +45,19 @@ function browser(records = {}, documents = {}, schedule = setTimeout) {
     setTimeout: schedule, clearTimeout, console,
     importScripts: file => vm.runInContext(source(file), context) });
   vm.runInContext(source('background.js'), context);
-  async function open(tabId, documentId, change = nav.onCommitted) {
+  async function open(tabId, documentId, change, monitor = true) {
     documents[tabId] = documentId;
-    await change.fire({ tabId, documentId, frameId: 0, documentLifecycle: 'active',
-      url: 'https://portal.example/path?q=TEST_ONLY_42#marker' });
+    if (change) {
+      await change.fire({ tabId, documentId, frameId: 0, documentLifecycle: 'active',
+        url: 'https://portal.example/path?q=TEST_ONLY_42#marker' });
+    } else {
+      await new Promise(resolve => chrome.runtime.onMessage.fire(
+        {type:'rescan', tabId, documentId, monitor},
+        {id:'test', url:chrome.runtime.getURL('popup.html')}, resolve));
+    }
     return requests.at(-1);
   }
-  return { open, records, badges, nav, chrome };
+  return { open, records, badges, nav, chrome, requests, context };
 }
 
 test('reverse completion keeps both badge properties and records separate', async () => {
@@ -71,12 +80,13 @@ test('old document and old route cannot overwrite current result', async () => {
   nav.onBeforeNavigate.fire({ tabId: 1, frameId: 0 });
   const b = await open(1, 'b');
   const c = await open(1, 'b', nav.onHistoryStateUpdated);
+  assert.equal(c, b); // Same origin lookup, different contextual revision.
   assert.equal(records['scan:1'].revision, 2);
   c.finish('SAFE');
   await tick();
   const snapshot = structuredClone(records);
   a.finish('MALICIOUS');
-  b.finish('MALICIOUS');
+
   await tick();
   assert.deepEqual(records, snapshot);
   assert.equal(badges[1].text, '✓');
@@ -118,18 +128,24 @@ test('popup reads only the active document and ignores stale storage', async () 
   (await open(1, 'a')).finish('SAFE');
   (await open(2, 'b')).finish('MALICIOUS');
   await tick();
-  const node = {};
-  vm.runInNewContext(source('popup.js'), { chrome, document: { getElementById: () => node } });
+  let verdict;
+  const context = vm.createContext({
+    chrome, URL, document: { getElementById: eventTarget, querySelector: eventTarget },
+    ui: { action:{}, more:{}, show(value){ verdict=value; } }
+  });
+  function eventTarget() { return {addEventListener(){}}; }
+  vm.runInContext(source('scan.js'), context);
+  vm.runInContext(source('popup.js'), context);
   await tick();
-  assert.match(node.textContent, /No strong/);
+  assert.equal(verdict, 'LOW_RISK');
   docs[1] = 'new';
   await chrome.tabs.onActivated.fire();
-  assert.equal(node.textContent, 'Scan incomplete.');
+  assert.equal(verdict, 'UNKNOWN');
 });
 
 test('missing host permission skips the request', async () => {
   const { chrome, open, records } = browser();
-  chrome.permissions.contains = async () => false;
+  chrome.scripting.executeScript = async () => { throw Error('denied'); };
   assert.equal(await open(1, 'a'), undefined);
   assert.equal(records['scan:1'].verdict, 'UNKNOWN');
 });
@@ -159,4 +175,141 @@ test('deadline ends a hung scan and ignores a late reply even if fetch ignores a
   request.finish('MALICIOUS');
   await tick();
   assert.equal(records['scan:1'].verdict, 'UNKNOWN');
+});
+
+const form = { state: 'form', formVisible: true, passwordFieldPresent: true, actionRelation: 'absent' };
+function notify(chrome, overrides = {}) {
+  chrome.runtime.onMessage.fire({ type: 'forms-changed' }, {
+    id: 'test', tab: { id: 1 }, documentId: 'a', frameId: 0, documentLifecycle: 'active', ...overrides
+  });
+  return tick();
+}
+
+test('a delayed form rechecks locally and sends only browser-v0 fields to the mock', async () => {
+  const { open, chrome, records, context, requests } = browser();
+  (await open(1, 'a')).finish('SAFE');
+  await tick();
+  assert.equal(records['scan:1'].verdict, 'LOW_RISK');
+  let captured, target;
+  context.detectForm = request => {
+    captured = structuredClone(request);
+    return createMockDetector('REVIEW')(request);
+  };
+  chrome.tabs.sendMessage = async (id, message, options) => {
+    target = [id, options.documentId];
+    return form;
+  };
+  await notify(chrome);
+  assert.deepEqual(target, [1, 'a']);
+  assert.equal(records['scan:1'].verdict, 'REVIEW');
+  assert.deepEqual(captured, {
+    schema: 'browser-v0', requestId: records['scan:1'].requestId, host: 'portal.example',
+    scheme: 'https', formVisible: true, passwordFieldPresent: true, actionRelation: 'absent'
+  });
+  assert.equal(requests.length, 1);
+});
+
+test('without a form detector keep warnings, never imply safe, ignore stale or framed notifications', async () => {
+  for (const [label, expected] of [['SAFE', 'UNKNOWN'], ['MALICIOUS', 'HIGH_RISK']]) {
+    const { open, chrome, records, requests } = browser();
+    (await open(1, 'a')).finish(label);
+    await tick();
+    chrome.tabs.sendMessage = async () => form;
+    await notify(chrome, { documentId: 'old' });
+    await notify(chrome, { frameId: 2 });
+    await notify(chrome, { id: 'other' });
+    assert.equal(records['scan:1'].revision, 1);
+    await notify(chrome);
+    assert.equal(records['scan:1'].verdict, expected);
+    assert.equal(requests.length, 1);
+  }
+});
+
+test('a history change supersedes a pending form response without another fetch', async () => {
+  const { open, chrome, nav, records, context, requests } = browser();
+  (await open(1, 'a')).finish('SAFE');
+  await tick();
+  const delayed = deferredScan('HIGH_RISK');
+  context.detectForm = delayed.detect;
+  chrome.tabs.sendMessage = async () => form;
+  await notify(chrome);
+  assert.equal(records['scan:1'].verdict, 'PENDING');
+  chrome.tabs.sendMessage = async () => ({ state: 'empty' });
+  await open(1, 'a', nav.onHistoryStateUpdated);
+  await tick();
+  delayed.release();
+  await tick();
+  assert.equal(records['scan:1'].verdict, 'LOW_RISK');
+  assert.equal(records['scan:1'].revision, 3);
+  assert.equal(requests.length, 1);
+});
+
+test('popup retry starts a fresh scan only for the same document', async () => {
+  const { chrome, open, records, requests } = browser();
+  chrome.runtime.getURL = file => 'chrome-extension://test/' + file;
+  const sender = {id:'test',url:chrome.runtime.getURL('popup.html')};
+  (await open(1, 'a')).finish('SAFE');
+  await tick();
+  const old = records['scan:1'].requestId;
+  const retry = documentId => new Promise(resolve => chrome.runtime.onMessage.fire(
+    {type:'rescan', tabId:1, documentId}, sender, resolve));
+  assert.equal(await retry('stale'), false);
+  assert.equal(requests.length, 1);
+  assert.equal(await retry('a'), true);
+  assert.equal(records['scan:1'].verdict, 'PENDING');
+  assert.notEqual(records['scan:1'].requestId, old);
+  requests[1].finish('SUSPICIOUS');
+  await tick();
+  assert.equal(records['scan:1'].verdict, 'REVIEW');
+});
+
+test('exit targets the verified document and expires after navigation', async () => {
+  const docs = {};
+  const { chrome, open } = browser({}, docs);
+  const context = vm.createContext({chrome, URL});
+  vm.runInContext(source('scan.js'), context);
+  (await open(1, 'a')).finish('MALICIOUS');
+  await tick();
+  const scan = await context.readScan(1);
+  const exits = [];
+  chrome.tabs.sendMessage = async (tabId, message, options) => {
+    exits.push([tabId, message.type, options.documentId]);
+    return true;
+  };
+  await context.leaveSite(scan);
+  docs[1] = 'b';
+  await assert.rejects(context.leaveSite(scan), /Expired/);
+  assert.deepEqual(exits, [[1, 'leave-site', 'a']]);
+});
+
+test('manual scan never starts monitoring and a route change expires it',async()=>{
+  const {open,nav,chrome,records,requests}=browser();
+  const messages=[];
+  chrome.tabs.sendMessage=async(id,message)=>{ messages.push(message);return {state:'empty'}; };
+  await open(1,'a',nav.onHistoryStateUpdated);
+  assert.equal(requests.length,0);
+  (await open(1,'a',null,false)).finish('SAFE');
+  await tick();
+  await notify(chrome);
+  assert.equal(messages.length,1);
+  assert.equal(messages[0].monitor,false);
+  assert.equal(records['scan:1'].revision,1);
+  await open(1,'a',nav.onHistoryStateUpdated);
+  assert.equal(records['scan:1'],undefined);
+  assert.equal(requests.length,1);
+  assert.doesNotMatch(JSON.stringify([messages,records,requests]),/TEST_ONLY|#marker/);
+});
+
+test('stopping monitoring clears state without another origin check',async()=>{
+  const {open,chrome,records,requests}=browser();
+  (await open(1,'a')).finish('SAFE');
+  await tick();
+  chrome.tabs.sendMessage=async(id,msg,opts)=>id===1 && msg.type==='stop-monitoring' && opts.documentId==='a';
+  const ok=await new Promise(resolve=>chrome.runtime.onMessage.fire(
+    {type:'stop-monitoring',tabId:1,documentId:'a'},
+    {id:'test',url:chrome.runtime.getURL('popup.html')},resolve));
+  assert.equal(ok,true);
+  await notify(chrome);
+  assert.deepEqual(records,{});
+  assert.equal(requests.length,1);
 });
