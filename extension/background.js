@@ -5,7 +5,7 @@ const key = id => 'scan:' + id;
 const queues = new Map();
 const active = new Map();
 const badges = {
-  PENDING: ['…', '#555555'], UNKNOWN: ['?', '#555555'],
+  PENDING: ['?', '#555555'], UNKNOWN: ['?', '#555555'],
   LOW_RISK: ['✓', '#187640'], REVIEW: ['!', '#ad5800'], HIGH_RISK: ['!', '#b62121']
 };
 
@@ -21,22 +21,48 @@ function enqueue(id, work) {
   return next;
 }
 
-async function current(scan) {
-  const { tabId, documentId } = scan;
-  const frame = await chrome.webNavigation.getFrame({ tabId, frameId: 0 }).catch(() => null);
-  return active.get(tabId) === scan && frame?.documentId === documentId;
-}
-
-async function publish(scan, verdict) {
-  const { tabId, documentId, revision, requestId } = scan;
-  if (!await current(scan)) return;
+async function setBadge(tabId, verdict) {
   const [text, color] = badges[verdict];
-  await store.set({ [key(tabId)]: { tabId, documentId, revision, requestId, verdict } });
-  if (!await current(scan)) return;
   await Promise.all([
     chrome.action.setBadgeText({ tabId, text }),
     chrome.action.setBadgeBackgroundColor({ tabId, color })
   ]);
+}
+
+// A different document is definitive. Only missing identity warrants retries.
+async function current(scan) {
+  const { tabId, documentId } = scan;
+  for (const delay of [0, 25, 75]) {
+    if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+    if (active.get(tabId) !== scan) return false;
+    const frame = await chrome.webNavigation.getFrame({ tabId, frameId: 0 }).catch(() => null);
+    if (active.get(tabId) !== scan) return false;
+    if (frame?.documentId) return frame.documentId === documentId;
+  }
+
+  // Only downgrade our own record. The neutral pending badge also works
+  // when Chrome cannot confirm the document for a tab-wide badge update.
+  const frames = await chrome.webNavigation.getAllFrames({ tabId }).catch(() => null);
+  const top = frames?.find(frame => frame.frameId === 0);
+  if (top?.documentId && top.documentId !== documentId) return false;
+  const name = key(tabId);
+  const saved = (await store.get(name))[name];
+  if (active.get(tabId) !== scan || saved?.requestId !== scan.requestId ||
+      saved.documentId !== documentId || saved.revision !== scan.revision) return false;
+  await store.set({ [name]: { ...saved, verdict: 'UNKNOWN' } });
+  if (active.get(tabId) === scan && top?.documentId === documentId) {
+    await setBadge(tabId, 'UNKNOWN');
+  }
+  return null;
+}
+
+async function publish(scan, verdict) {
+  const { tabId, documentId, revision, requestId } = scan;
+  if (!await current(scan)) return false;
+  await store.set({ [key(tabId)]: { tabId, documentId, revision, requestId, verdict } });
+  if (!await current(scan)) return false;
+  await setBadge(tabId, verdict);
+  return true;
 }
 
 // Temporary compatibility path until the reviewed local adapter is available.
@@ -72,7 +98,7 @@ function assess({ tabId, frameId, documentId, url, documentLifecycle }) {
   };
   active.set(tabId, scan);
   return enqueue(tabId, async () => {
-    await publish(scan, 'PENDING');
+    if (!await publish(scan, 'PENDING')) return;
     // Navigation metadata alone does not establish site access.
     const { origin, protocol, hostname } = new URL(url);
     const allowed = await chrome.permissions.contains({
@@ -115,9 +141,10 @@ store.get(null).then(records => {
       const saved = (await store.get(name))[name];
       if (active.has(id) || saved?.requestId !== record.requestId) return;
       active.set(id, saved);
-      if (await current(saved)) {
+      const status = await current(saved);
+      if (status) {
         await publish(saved, saved.verdict === 'PENDING' ? 'UNKNOWN' : saved.verdict);
-      } else if (active.get(id) === saved) {
+      } else if (status === false && active.get(id) === saved) {
         invalidate(id);
       }
     });

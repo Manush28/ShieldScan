@@ -18,6 +18,7 @@ function browser(records = {}, documents = {}, schedule = setTimeout) {
   const nav = {
     onBeforeNavigate: event(), onCommitted: event(), onHistoryStateUpdated: event(),
     onReferenceFragmentUpdated: event(),
+    async getAllFrames() { throw Error("Unavailable"); },
     async getFrame({ tabId }) { return { documentId: documents[tabId] }; }
   };
   const chrome = {
@@ -50,6 +51,70 @@ function browser(records = {}, documents = {}, schedule = setTimeout) {
   }
   return { open, records, badges, nav, chrome };
 }
+
+const fastRetry = (fn, ms) => ms < 1000 ? queueMicrotask(fn) : setTimeout(fn, ms);
+
+for (const failureAt of [1, 2]) {
+  test('recovers a temporary lookup failure at publication step ' + failureAt, async () => {
+    const { open, nav, records, badges } = browser({}, {}, fastRetry);
+    const scan = await open(1, 'a');
+    const lookup = nav.getFrame;
+    let calls = 0;
+    nav.getFrame = async args => ++calls === failureAt ? Promise.reject(Error()) : lookup(args);
+    scan.finish('SAFE');
+    await tick();
+    assert.equal(records['scan:1'].verdict, 'LOW_RISK');
+    assert.equal(badges[1].text, '✓');
+  });
+}
+
+test('exhausted retries leave an incomplete scan and do not block another tab', async () => {
+  const { open, nav, records, badges } = browser({}, {}, fastRetry);
+  const a = await open(1, 'a'), b = await open(2, 'b');
+  const lookup = nav.getFrame;
+  let attempts = 0;
+  nav.getFrame = async args => {
+    if (args.tabId === 2) return lookup(args);
+    attempts++;
+    return null;
+  };
+  nav.getAllFrames = async () => [{ frameId: 0, documentId: 'a' }];
+  a.finish('SAFE');
+  b.finish('SAFE');
+  await tick();
+  assert.equal(badges[2].text, '✓');
+  await tick();
+  assert.equal(attempts, 3);
+  assert.equal(records['scan:1'].verdict, 'UNKNOWN');
+  assert.equal(badges[1].text, '?');
+});
+
+test('navigation during retry cancels publication for the old document', async () => {
+  const { open, nav, records, badges } = browser();
+  const a = await open(1, 'a');
+  const lookup = nav.getFrame;
+  nav.getFrame = async () => null;
+  a.finish('SUSPICIOUS');
+  await tick();
+  nav.getFrame = lookup;
+  const b = await open(1, 'b');
+  b.finish('SAFE');
+  await tick();
+  assert.equal(records['scan:1'].documentId, 'b');
+  assert.equal(badges[1].text, '✓');
+});
+
+test('total lookup outage downgrades only the owned record without touching the badge', async () => {
+  const { open, nav, chrome, records } = browser({}, {}, fastRetry);
+  const scan = await open(1, 'a');
+  nav.getFrame = async () => null;
+  let writes = 0;
+  chrome.action.setBadgeText = chrome.action.setBadgeBackgroundColor = async () => { writes++; };
+  scan.finish('SAFE');
+  await tick();
+  assert.equal(records['scan:1'].verdict, 'UNKNOWN');
+  assert.equal(writes, 0);
+});
 
 test('reverse completion keeps both badge properties and records separate', async () => {
   const { open, records, badges } = browser();
