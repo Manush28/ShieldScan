@@ -40,7 +40,7 @@ async function current(scan, changedRecord = null) {
     if (frame?.documentId) return frame.documentId === documentId && frame;
   }
 
-  // Only downgrade our own record. A form notification from the active
+  // Only downgrade our own record. A form or route change in the active
   // top document can also retire its old badge if both lookups fail.
   const frames = await chrome.webNavigation.getAllFrames({ tabId }).catch(() => null);
   const top = frames?.find(frame => frame.frameId === 0);
@@ -136,7 +136,7 @@ function assess({ tabId, frameId, documentId, url, documentLifecycle }, mode, mo
   };
   active.set(tabId, scan);
   return enqueue(tabId, async () => {
-    if (!await publish(scan, 'PENDING', mode === 'form' ? previous : null)) {
+    if (!await publish(scan, 'PENDING', reuse ? previous : null)) {
       scan.initializing = false;
       return;
     }

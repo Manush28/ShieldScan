@@ -475,3 +475,26 @@ for (const failAt of [2, 3]) {
     assert.equal(requests.length, 1);
   });
 }
+
+for (const event of ['onHistoryStateUpdated', 'onReferenceFragmentUpdated']) {
+  test(event + ' retires a stale safe verdict when all document lookups fail', async () => {
+    const { open, nav, records, badges, requests } = browser({}, {}, fastRetry);
+    (await open(1, 'a')).finish('SAFE');
+    await tick();
+    assert.equal(records['scan:1'].verdict, 'LOW_RISK');
+    assert.equal(badges[1].text, '✓');
+
+    let attempts = 0;
+    nav.getFrame = async () => {
+      attempts++;
+      throw Error('document lookup unavailable');
+    };
+    await open(1, 'a', nav[event]);
+
+    assert.equal(attempts, 3);
+    assert.equal(records['scan:1'].verdict, 'UNKNOWN');
+    assert.equal(records['scan:1'].monitor, true);
+    assert.deepEqual(badges[1], { text: '?', color: '#555555' });
+    assert.equal(requests.length, 1);
+  });
+}
