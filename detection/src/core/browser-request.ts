@@ -1,3 +1,4 @@
+import { normalizeHost } from "./hostname";
 import {
   BROWSER_SCHEMA,
   type BrowserObservation,
@@ -20,30 +21,6 @@ function fields(
     copy[name] = descriptor.value;
   }
   return copy;
-}
-
-// Validate host syntax without changing the browser observation.
-function validHost(raw: string): boolean {
-  if (!raw || raw.length > 1024 || /[\s\x00-\x1f\x7f/@?#%\\]/u.test(raw))
-    return false;
-  if (raw.includes(":") && !/^\[[0-9a-f:.]+\]$/i.test(raw)) return false;
-  try {
-    const host = new URL("https://" + raw + "/").hostname.replace(/\.$/, "");
-    if (host.startsWith("[")) return true; // URL verifies and canonicalizes IPv6.
-    if (
-      !host ||
-      host.length > 253 ||
-      host
-        .split(".")
-        .some((label) => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))
-    )
-      return false;
-    // Reject shortened, octal and hex IPv4 spellings at the browser boundary.
-    if (/^[0-9.]+$/.test(host) && raw.replace(/\.$/, "") !== host) return false;
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 export function validateBrowserRequest(input: unknown): BrowserObservation | null {
@@ -81,7 +58,7 @@ export function validateBrowserRequest(input: unknown): BrowserObservation | nul
         actionRelation !== "cross-origin")
     )
       return null;
-    if (!validHost(host)) return null;
+    if (normalizeHost(host) === null) return null;
     return {
       schema,
       requestId,
